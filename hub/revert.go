@@ -39,6 +39,13 @@ Cannot revert and restore the source cluster. Please contact support.`)
 		return err
 	}
 
+	masterUpgradeStarted, err := step.HasRun(idl.Step_execute, idl.Substep_upgrade_master)
+	if err != nil {
+		return err
+	}
+	// Initialize only checks compatibility and leaves the source cluster running.
+	restoreSourceFiles := configCreated && s.Mode == idl.Mode_link && masterUpgradeStarted
+
 	agentsStarted, err := step.HasCompleted(idl.Step_initialize, idl.Substep_start_agents)
 	if err != nil {
 		return err
@@ -75,11 +82,11 @@ Cannot revert and restore the source cluster. Please contact support.`)
 	})
 
 	// See "Reverting to old cluster" from https://www.postgresql.org/docs/9.4/pgupgrade.html
-	st.RunConditionally(idl.Substep_restore_pgcontrol, configCreated && s.Mode == idl.Mode_link, func(streams step.OutStreams) error {
+	st.RunConditionally(idl.Substep_restore_pgcontrol, restoreSourceFiles, func(streams step.OutStreams) error {
 		return RestoreCoordinatorAndPrimariesPgControl(streams, s.agentConns, s.Source)
 	})
 
-	st.RunConditionally(idl.Substep_restore_source_cluster, configCreated && s.Mode == idl.Mode_link && s.Source.HasAllMirrorsAndStandby(), func(stream step.OutStreams) error {
+	st.RunConditionally(idl.Substep_restore_source_cluster, restoreSourceFiles && s.Source.HasAllMirrorsAndStandby(), func(stream step.OutStreams) error {
 		if err := RsyncCoordinatorAndPrimaries(stream, s.agentConns, s.Source); err != nil {
 			return err
 		}
