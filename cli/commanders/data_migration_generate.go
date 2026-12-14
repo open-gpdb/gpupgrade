@@ -244,24 +244,17 @@ Select: `)
 }
 
 func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) error {
-	output, err := executeSQLCommand(gphome, port, database.Datname, `CREATE LANGUAGE plpythonu;`)
-	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return err
-	}
-
-	log.Print(string(output))
-
 	// Create a schema to use while generating the scripts. However, the generated scripts cannot depend on this
 	// schema as its dropped at the end of the generation process. If necessary, the generated scripts can use their
 	// own temporary schema.
-	output, err = executeSQLCommand(gphome, port, database.Datname, `DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE; CREATE SCHEMA __gpupgrade_tmp_generator;`)
+	output, err := executeSQLCommand(gphome, port, database.Datname, `DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE; CREATE SCHEMA __gpupgrade_tmp_generator;`)
 	if err != nil {
 		return err
 	}
 
 	log.Print(string(output))
 
-	output, err = ApplySQLFile(gphome, port, database.Datname, filepath.Join(seedDir, "create_find_view_dep_function.sql"))
+	output, err = ApplySQLFile(gphome, port, database.Datname, filepath.Join(seedDir, "create_find_view_dep_function.sql"), "-v", "ON_ERROR_STOP=1")
 	if err != nil {
 		return err
 	}
