@@ -111,6 +111,7 @@ enum Substep {
   initialize_wait_for_cluster_to_be_ready = 48;
   wait_for_cluster_to_be_ready_before_upgrade_master = 49;
   create_gp_toolkit_extension = 50;
+  check_gp_toolkit_dependencies = 51;
 }
 
 enum Status {

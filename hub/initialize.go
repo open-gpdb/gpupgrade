@@ -129,6 +129,12 @@ func (s *Server) InitializeCreateCluster(req *idl.InitializeCreateClusterRequest
 		return s.Source.WaitForClusterToBeReady()
 	})
 
+	if s.Source.Version.Major == 6 && !s.Source.IsCloudberry() && s.Intermediate.IsCloudberry() {
+		st.AlwaysRun(idl.Substep_check_gp_toolkit_dependencies, func(streams step.OutStreams) error {
+			return CheckGpToolkitDependencies(streams, s.Source, s.Intermediate)
+		})
+	}
+
 	st.AlwaysRun(idl.Substep_check_upgrade, func(stream step.OutStreams) error {
 		if req.GetSkipPgUpgradeChecks() {
 			log.Print("skipping pg_upgrade checks")
