@@ -46,7 +46,11 @@ func (s *Server) Execute(req *idl.ExecuteRequest, stream idl.CliToHub_ExecuteSer
 			return err
 		}
 
-		return s.Source.WaitForClusterToBeReady()
+		if err := s.Source.WaitForClusterToBeReady(); err != nil {
+			return err
+		}
+
+		return CheckGpToolkitDependencies(streams, s.Source, s.Intermediate)
 	})
 
 	st.AlwaysRun(idl.Substep_shutdown_source_cluster, func(streams step.OutStreams) error {

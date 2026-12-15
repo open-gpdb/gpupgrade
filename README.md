@@ -111,6 +111,16 @@ This means that if an error occurs and is fixed then on rerun the step will
 succeed. This requires each substep to clean up any side effects it creates, 
 or possibly check if the work has been done.
 
+**GP6 to Cloudberry: gp_toolkit dependencies**
+
+For GP6 to Cloudberry, initialize and execute block on direct catalog dependencies
+on `gp_toolkit`, even when pg_upgrade checks are skipped. Save affected objects'
+definitions and data before removing their dependencies; recreate them after the
+target extension is installed.
+
+Function-body and `search_path` matches produce warnings only; detection is not
+exhaustive. See the hub log or use `--verbose` for database and object details.
+
 **Link vs. Copy Mode:**
 
 gpupgrade inits a fresh target cluster "next to" the source cluster, and upgrades 
