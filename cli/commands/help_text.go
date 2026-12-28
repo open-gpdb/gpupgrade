@@ -51,6 +51,7 @@ func init() {
 		idl.Substep_shutdown_target_cluster,
 		idl.Substep_backup_target_master,
 		idl.Substep_initialize_wait_for_cluster_to_be_ready,
+		idl.Substep_check_gp_toolkit_dependencies,
 		idl.Substep_check_upgrade,
 	}
 

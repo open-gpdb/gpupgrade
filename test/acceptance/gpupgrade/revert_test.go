@@ -4,6 +4,7 @@
 package gpupgrade_test
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v4"
 
 	"github.com/greenplum-db/gpupgrade/cli/commanders"
 	"github.com/greenplum-db/gpupgrade/cli/commands"
@@ -86,6 +89,35 @@ func TestRevert(t *testing.T) {
 			testutils.RemoteProcessMustNotBeRunning(t, host, "[g]pupgrade agent")
 
 			testutils.RemotePathMustNotExist(t, host, utils.GetStateDir())
+		}
+	})
+
+	t.Run("link-mode revert skips source file restoration when execute finds an active connection", func(t *testing.T) {
+		source := acceptance.GetSourceCluster(t)
+		if !source.HasAllMirrorsAndStandby() {
+			t.Skip("link-mode revert after execute requires mirrors and a standby")
+		}
+
+		acceptance.Initialize(t, idl.Mode_link)
+		defer acceptance.RevertIgnoreFailures(t)
+
+		ctx := context.Background()
+		conn, err := pgx.Connect(ctx, source.Connection())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+
+		verifyExecute(t, idl.Substep_check_active_connections_on_source_cluster)
+		output := acceptance.Revert(t)
+		for _, substep := range []idl.Substep{idl.Substep_restore_pgcontrol, idl.Substep_restore_source_cluster} {
+			started := commanders.FormatStatus(&idl.SubstepStatus{Step: substep, Status: idl.Status_running})
+			if strings.Contains(output, started) {
+				t.Errorf("revert unexpectedly started %s", substep)
+			}
+		}
+		if err := conn.Ping(ctx); err != nil {
+			t.Errorf("source connection failed after revert: %v", err)
 		}
 	})
 

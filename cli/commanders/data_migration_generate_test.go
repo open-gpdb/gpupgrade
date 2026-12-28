@@ -238,7 +238,7 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 	greenplum.SetVersionCommand(exectest.NewCommand(PostgresGPVersion_6_7_1))
 	defer greenplum.ResetVersionCommand()
 
-	t.Run("does not error when plpythonu is present", func(t *testing.T) {
+	t.Run("generates scripts without installing procedural languages", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatalf("couldn't create sqlmock: %v", err)
@@ -261,29 +261,33 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		commanders.SetPsqlCommand(exectest.NewCommandWithVerifier(Success, func(utility string, args ...string) {
 			numCalls++
 
-			expectedUtility := "/usr/local/gpdb5/bin/psql"
+			expectedUtility := "/usr/local/gpdb6/bin/psql"
 			if utility != expectedUtility {
 				t.Errorf("got %q want %q", utility, expectedUtility)
 			}
 
 			actualSql := args[9:10]
-			if numCalls == 1 {
-				expected := []string{"CREATE LANGUAGE plpythonu;"}
-				if !reflect.DeepEqual(actualSql, expected) {
-					t.Errorf("got sql %q, want %q", actualSql, expected)
-				}
+			var expected []string
+			switch numCalls {
+			case 1:
+				expected = []string{"DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE; CREATE SCHEMA __gpupgrade_tmp_generator;"}
+			case 2:
+				expected = []string{"DROP TABLE IF EXISTS __gpupgrade_tmp_generator.__temp_views_list; DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;"}
+			default:
+				t.Errorf("unexpected SQL command: %q", actualSql)
+				return
 			}
-
-			if numCalls == 2 {
-				expected := []string{"DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE; CREATE SCHEMA __gpupgrade_tmp_generator;"}
-				if !reflect.DeepEqual(actualSql, expected) {
-					t.Errorf("got sql %q, want %q", actualSql, expected)
-				}
+			if !reflect.DeepEqual(actualSql, expected) {
+				t.Errorf("got sql %q, want %q", actualSql, expected)
 			}
 		}))
 		defer commanders.ResetPsqlCommand()
 
-		commanders.SetPsqlFileCommand(exectest.NewCommand(Success))
+		commanders.SetPsqlFileCommand(exectest.NewCommandWithVerifier(Success, func(utility string, args ...string) {
+			if len(args) < 2 || args[0] != "-v" || args[1] != "ON_ERROR_STOP=1" {
+				t.Errorf("SQL files must stop on errors, got arguments %q", args)
+			}
+		}))
 		defer commanders.ResetPsqlFileCommand()
 
 		utils.System.DirFS = func(dir string) fs.FS {
@@ -307,13 +311,16 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		}
 		defer utils.ResetSystemFunctions()
 
-		err = commanders.GenerateDataMigrationScripts(step.DevNullStream, true, "/usr/local/gpdb5", 0, "", outputDir, fstest.MapFS{})
+		err = commanders.GenerateDataMigrationScripts(step.DevNullStream, true, "/usr/local/gpdb6", 0, "", outputDir, fstest.MapFS{})
 		if err != nil {
 			t.Errorf("unexpected error: %#v", err)
 		}
+		if numCalls != 2 {
+			t.Errorf("got %d SQL commands, want only schema creation and cleanup", numCalls)
+		}
 	})
 
-	t.Run("errors when creating plpythonu fails with other error", func(t *testing.T) {
+	t.Run("errors when creating the generator schema fails", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatalf("couldn't create sqlmock: %v", err)

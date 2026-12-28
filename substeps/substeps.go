@@ -77,4 +77,5 @@ var SubstepDescriptions = map[idl.Substep]substepText{
 	idl.Substep_initialize_wait_for_cluster_to_be_ready:                       substepText{"Waiting for cluster to be ready...", "Wait for cluster to be ready"},
 	idl.Substep_wait_for_cluster_to_be_ready_before_upgrade_master:            substepText{"Waiting for cluster to be ready...", "Wait for cluster to be ready"},
 	idl.Substep_create_gp_toolkit_extension:                                   substepText{"Creating gp_toolkit extension...", "Create gp_toolkit extension"},
+	idl.Substep_check_gp_toolkit_dependencies:                                 substepText{"Checking gp_toolkit dependencies...", "Check gp_toolkit dependencies (GP6 to Cloudberry)"},
 }

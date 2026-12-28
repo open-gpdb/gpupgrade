@@ -29,17 +29,11 @@ func SuccessScript() {
 	os.Exit(0)
 }
 
-func FailedSqlAlreadyExists() {
-	os.Stdout.WriteString("ERROR:  language \"plpythonu\" already exists\n")
-	os.Exit(1)
-}
-
 func init() {
 	exectest.RegisterMains(
 		Success,
 		FailedMain,
 		SuccessScript,
-		FailedSqlAlreadyExists,
 	)
 }
 
