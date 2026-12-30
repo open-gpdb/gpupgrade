@@ -33,7 +33,7 @@ func executeSQLCommand(gphome string, port int, database string, sql string) ([]
 		"-h", "localhost",
 		"-p", strconv.Itoa(port),
 		"-c", sql)
-	return runMigrationCommand(cmd)
+	return runGeneratorCommand(cmd)
 }
 
 var psqlFileCommand = exec.Command
@@ -46,7 +46,7 @@ func ResetPsqlFileCommand() {
 	psqlFileCommand = exec.Command
 }
 
-func ApplySQLFile(gphome string, port int, database string, path string, args ...string) ([]byte, error) {
+func newSQLFileCommand(gphome string, port int, database string, path string, args ...string) *exec.Cmd {
 	args = append(args,
 		"--no-psqlrc", "--quiet",
 		"-d", database,
@@ -54,8 +54,20 @@ func ApplySQLFile(gphome string, port int, database string, path string, args ..
 		"-p", strconv.Itoa(port),
 		"-f", path)
 
-	cmd := psqlFileCommand(filepath.Join(gphome, "bin", "psql"), args...)
-	return runMigrationCommand(cmd)
+	return psqlFileCommand(filepath.Join(gphome, "bin", "psql"), args...)
+}
+
+func ApplySQLFile(gphome string, port int, database string, path string, args ...string) ([]byte, error) {
+	cmd := newSQLFileCommand(gphome, port, database, path, args...)
+	cmd.Env = []string{}
+
+	// The phase log includes both the executed SQL and client diagnostics.
+	log.Printf("Executing: %q", cmd.String())
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("%s failed with %s: %w", cmd.String(), output, err)
+	}
+	return output, nil
 }
 
 var bashCommand = exec.Command
@@ -70,12 +82,12 @@ func ResetBashCommand() {
 
 func executeBashFile(gphome string, port int, path string, database string) ([]byte, error) {
 	cmd := bashCommand(path, gphome, strconv.Itoa(port), database)
-	return runMigrationCommand(cmd)
+	return runGeneratorCommand(cmd)
 }
 
 // Only stdout can become migration SQL. Keep client diagnostics in the log
 // even when the command succeeds.
-func runMigrationCommand(cmd *exec.Cmd) ([]byte, error) {
+func runGeneratorCommand(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Env = []string{}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

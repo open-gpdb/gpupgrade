@@ -241,6 +241,18 @@ func TestArchiveDataMigrationScriptsPrompt(t *testing.T) {
 	})
 }
 
+type singleWriteStream struct {
+	written bool
+}
+
+func (s *singleWriteStream) Write(p []byte) (int, error) {
+	if s.written {
+		return 0, io.ErrClosedPipe
+	}
+	s.written = true
+	return len(p), nil
+}
+
 func TestGenerateScriptsPerDatabase(t *testing.T) {
 	greenplum.SetVersionCommand(exectest.NewCommand(PostgresGPVersion_6_7_1))
 	defer greenplum.ResetVersionCommand()
@@ -385,7 +397,10 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		}
 		defer utils.ResetSystemFunctions()
 
-		commanders.SetPsqlCommand(exectest.NewCommand(Success))
+		cleanedUp := false
+		commanders.SetPsqlCommand(exectest.NewCommandWithVerifier(Success, func(_ string, args ...string) {
+			cleanedUp = strings.HasSuffix(args[len(args)-1], "DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;")
+		}))
 		defer commanders.ResetPsqlCommand()
 
 		commanders.SetPsqlFileCommand(exectest.NewCommand(FailedMain))
@@ -395,6 +410,35 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		var exitError *exec.ExitError
 		if !errors.As(err, &exitError) {
 			t.Errorf("got %T, want %T", err, exitError)
+		}
+		if !cleanedUp {
+			t.Error("expected generator schema cleanup after setup failure")
+		}
+	})
+
+	t.Run("waits for started phases and preserves errors when progress output fails", func(t *testing.T) {
+		commanders.SetPsqlCommand(func(name string, args ...string) *exec.Cmd {
+			if strings.Contains(args[len(args)-1], "CREATE SCHEMA") {
+				return exectest.NewCommand(Success)(name, args...)
+			}
+			return exectest.NewCommand(FailedMain)(name, args...)
+		})
+		defer commanders.ResetPsqlCommand()
+		commanders.SetPsqlFileCommand(exectest.NewCommand(Success))
+		defer commanders.ResetPsqlFileCommand()
+
+		// The first phase will fail on the empty seed directory. The second
+		// cannot start because its progress message fails.
+		streams := testutils.DevNullSpy{OutStream: &singleWriteStream{}}
+		db := commanders.DatabaseInfo{Datname: "postgres"}
+		err := commanders.GenerateScriptsPerDatabase(streams, db, "", 5432, t.TempDir(), t.TempDir(), nil)
+		var errs errorlist.Errors
+		if !errors.As(err, &errs) || len(errs) != 3 {
+			t.Fatalf("want progress, phase and cleanup errors, got %v", err)
+		}
+		var exitError *exec.ExitError
+		if !errors.Is(errs[0], io.ErrClosedPipe) || !errors.Is(errs[1], fs.ErrNotExist) || !errors.As(errs[2], &exitError) {
+			t.Errorf("unexpected errors: %v", errs)
 		}
 	})
 
