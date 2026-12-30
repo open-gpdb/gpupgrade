@@ -101,7 +101,7 @@ func GenerateDataMigrationScripts(streams step.OutStreams, nonInteractive bool, 
 		go func(streams step.OutStreams, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) {
 			defer wg.Done()
 
-			err = GenerateScriptsPerDatabase(streams, database, gphome, port, seedDir, outputDir, bar)
+			err := GenerateScriptsPerDatabase(streams, database, gphome, port, seedDir, outputDir, bar)
 			if err != nil {
 				errChan <- err
 				bar.Abort(false)
@@ -243,7 +243,7 @@ Select: `)
 	}
 }
 
-func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) error {
+func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) (err error) {
 	// Create a schema to use while generating the scripts. However, the generated scripts cannot depend on this
 	// schema as its dropped at the end of the generation process. If necessary, the generated scripts can use their
 	// own temporary schema.
@@ -252,9 +252,18 @@ func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, 
 		return err
 	}
 
+	defer func() {
+		output, cleanupErr := executeSQLCommand(gphome, port, database.Datname, `DROP TABLE IF EXISTS __gpupgrade_tmp_generator.__temp_views_list; DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;`)
+		if cleanupErr != nil {
+			err = errorlist.Append(err, cleanupErr)
+			return
+		}
+		log.Println(string(output))
+	}()
 	log.Print(string(output))
 
-	output, err = ApplySQLFile(gphome, port, database.Datname, filepath.Join(seedDir, "create_find_view_dep_function.sql"), "-v", "ON_ERROR_STOP=1")
+	cmd := newSQLFileCommand(gphome, port, database.Datname, filepath.Join(seedDir, "create_find_view_dep_function.sql"), "-v", "ON_ERROR_STOP=1")
+	output, err = runGeneratorCommand(cmd)
 	if err != nil {
 		return err
 	}
@@ -265,12 +274,13 @@ func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, 
 	errChan := make(chan error, len(MigrationScriptPhases))
 
 	for _, phase := range MigrationScriptPhases {
-		wg.Add(1)
-		_, fErr := fmt.Fprintf(streams.Stdout(), "  Generating %q scripts for %s\n", phase, database.Datname)
-		if fErr != nil {
-			return fErr
+		_, err = fmt.Fprintf(streams.Stdout(), "  Generating %q scripts for %s\n", phase, database.Datname)
+		if err != nil {
+			// Already running phases still need the generator schema.
+			break
 		}
 
+		wg.Add(1)
 		go func(phase idl.Step, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) {
 			defer wg.Done()
 
@@ -288,22 +298,10 @@ func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, 
 	wg.Wait()
 	close(errChan)
 
-	var errs error
 	for e := range errChan {
-		errs = errorlist.Append(errs, e)
+		err = errorlist.Append(err, e)
 	}
-
-	if errs != nil {
-		return errs
-	}
-
-	output, err = executeSQLCommand(gphome, port, database.Datname, `DROP TABLE IF EXISTS __gpupgrade_tmp_generator.__temp_views_list; DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;`)
-	if err != nil {
-		return err
-	}
-
-	log.Println(string(output))
-	return nil
+	return err
 }
 
 func isGlobalScript(script string, database string) bool {
@@ -334,8 +332,9 @@ func GenerateScriptsPerPhase(phase idl.Step, database DatabaseInfo, gphome strin
 
 			var scriptOutput []byte
 			if strings.HasSuffix(script.Name(), ".sql") {
-				scriptOutput, err = ApplySQLFile(gphome, port, database.Datname, filepath.Join(seedDir, phase.String(), scriptDir.Name(), script.Name()),
+				cmd := newSQLFileCommand(gphome, port, database.Datname, filepath.Join(seedDir, phase.String(), scriptDir.Name(), script.Name()),
 					"-v", "ON_ERROR_STOP=1", "--no-align", "--tuples-only")
+				scriptOutput, err = runGeneratorCommand(cmd)
 				if err != nil {
 					return err
 				}

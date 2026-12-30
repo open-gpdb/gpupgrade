@@ -4,6 +4,7 @@
 package commanders
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os/exec"
@@ -32,15 +33,7 @@ func executeSQLCommand(gphome string, port int, database string, sql string) ([]
 		"-h", "localhost",
 		"-p", strconv.Itoa(port),
 		"-c", sql)
-	cmd.Env = []string{}
-
-	log.Printf("Executing: %q", cmd.String())
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("%q failed with %q: %w", cmd.String(), string(output), err)
-	}
-
-	return output, nil
+	return runGeneratorCommand(cmd)
 }
 
 var psqlFileCommand = exec.Command
@@ -53,7 +46,7 @@ func ResetPsqlFileCommand() {
 	psqlFileCommand = exec.Command
 }
 
-func ApplySQLFile(gphome string, port int, database string, path string, args ...string) ([]byte, error) {
+func newSQLFileCommand(gphome string, port int, database string, path string, args ...string) *exec.Cmd {
 	args = append(args,
 		"--no-psqlrc", "--quiet",
 		"-d", database,
@@ -61,15 +54,19 @@ func ApplySQLFile(gphome string, port int, database string, path string, args ..
 		"-p", strconv.Itoa(port),
 		"-f", path)
 
-	cmd := psqlFileCommand(filepath.Join(gphome, "bin", "psql"), args...)
+	return psqlFileCommand(filepath.Join(gphome, "bin", "psql"), args...)
+}
+
+func ApplySQLFile(gphome string, port int, database string, path string, args ...string) ([]byte, error) {
+	cmd := newSQLFileCommand(gphome, port, database, path, args...)
 	cmd.Env = []string{}
 
+	// The phase log includes both the executed SQL and client diagnostics.
 	log.Printf("Executing: %q", cmd.String())
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("%s failed with %s: %w", cmd.String(), string(output), err)
+		return nil, fmt.Errorf("%s failed with %s: %w", cmd.String(), output, err)
 	}
-
 	return output, nil
 }
 
@@ -85,12 +82,27 @@ func ResetBashCommand() {
 
 func executeBashFile(gphome string, port int, path string, database string) ([]byte, error) {
 	cmd := bashCommand(path, gphome, strconv.Itoa(port), database)
+	return runGeneratorCommand(cmd)
+}
+
+// Only stdout can become migration SQL. Keep client diagnostics in the log
+// even when the command succeeds.
+func runGeneratorCommand(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Env = []string{}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 
 	log.Printf("Executing: %q", cmd.String())
-	output, err := cmd.CombinedOutput()
+	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%q failed with %q: %w", cmd.String(), string(output), err)
+		diagnostic := stderr.Bytes()
+		if len(diagnostic) == 0 {
+			diagnostic = output
+		}
+		return nil, fmt.Errorf("%q failed: %w\n%s", cmd.String(), err, diagnostic)
+	}
+	if stderr.Len() > 0 {
+		log.Printf("%s: %s", cmd.Path, stderr.String())
 	}
 
 	return output, nil

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,9 +37,15 @@ func PostgresGPVersion_6_7_1() {
 	fmt.Println("postgres (Greenplum Database) 6.7.1 build commit:a21de286045072d8d1df64fa48752b7dfac8c1b7")
 }
 
+func ScriptWithWarning() {
+	fmt.Fprintln(os.Stderr, "WARNING: client diagnostic")
+	fmt.Println("SELECT 1;")
+}
+
 func init() {
 	exectest.RegisterMains(
 		PostgresGPVersion_6_7_1,
+		ScriptWithWarning,
 	)
 }
 
@@ -234,6 +241,18 @@ func TestArchiveDataMigrationScriptsPrompt(t *testing.T) {
 	})
 }
 
+type singleWriteStream struct {
+	written bool
+}
+
+func (s *singleWriteStream) Write(p []byte) (int, error) {
+	if s.written {
+		return 0, io.ErrClosedPipe
+	}
+	s.written = true
+	return len(p), nil
+}
+
 func TestGenerateScriptsPerDatabase(t *testing.T) {
 	greenplum.SetVersionCommand(exectest.NewCommand(PostgresGPVersion_6_7_1))
 	defer greenplum.ResetVersionCommand()
@@ -378,7 +397,10 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		}
 		defer utils.ResetSystemFunctions()
 
-		commanders.SetPsqlCommand(exectest.NewCommand(Success))
+		cleanedUp := false
+		commanders.SetPsqlCommand(exectest.NewCommandWithVerifier(Success, func(_ string, args ...string) {
+			cleanedUp = strings.HasSuffix(args[len(args)-1], "DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;")
+		}))
 		defer commanders.ResetPsqlCommand()
 
 		commanders.SetPsqlFileCommand(exectest.NewCommand(FailedMain))
@@ -389,9 +411,38 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		if !errors.As(err, &exitError) {
 			t.Errorf("got %T, want %T", err, exitError)
 		}
+		if !cleanedUp {
+			t.Error("expected generator schema cleanup after setup failure")
+		}
 	})
 
-	t.Run("errors when failing to generate migration script", func(t *testing.T) {
+	t.Run("waits for started phases and preserves errors when progress output fails", func(t *testing.T) {
+		commanders.SetPsqlCommand(func(name string, args ...string) *exec.Cmd {
+			if strings.Contains(args[len(args)-1], "CREATE SCHEMA") {
+				return exectest.NewCommand(Success)(name, args...)
+			}
+			return exectest.NewCommand(FailedMain)(name, args...)
+		})
+		defer commanders.ResetPsqlCommand()
+		commanders.SetPsqlFileCommand(exectest.NewCommand(Success))
+		defer commanders.ResetPsqlFileCommand()
+
+		// The first phase will fail on the empty seed directory. The second
+		// cannot start because its progress message fails.
+		streams := testutils.DevNullSpy{OutStream: &singleWriteStream{}}
+		db := commanders.DatabaseInfo{Datname: "postgres"}
+		err := commanders.GenerateScriptsPerDatabase(streams, db, "", 5432, t.TempDir(), t.TempDir(), nil)
+		var errs errorlist.Errors
+		if !errors.As(err, &errs) || len(errs) != 3 {
+			t.Fatalf("want progress, phase and cleanup errors, got %v", err)
+		}
+		var exitError *exec.ExitError
+		if !errors.Is(errs[0], io.ErrClosedPipe) || !errors.Is(errs[1], fs.ErrNotExist) || !errors.As(errs[2], &exitError) {
+			t.Errorf("unexpected errors: %v", errs)
+		}
+	})
+
+	t.Run("reports generation errors from every database", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatalf("couldn't create sqlmock: %v", err)
@@ -403,7 +454,8 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 		})
 		defer commanders.ResetBootstrapConnectionFunction()
 
-		expectPgDatabaseToReturn(mock).WillReturnRows(sqlmock.NewRows([]string{"datname", "quoted_datname"}).AddRow("postgres", "postgres"))
+		expectPgDatabaseToReturn(mock).WillReturnRows(sqlmock.NewRows([]string{"datname", "quoted_datname"}).
+			AddRow("postgres", "postgres").AddRow("template1", "template1"))
 
 		utils.System.DirFS = func(dir string) fs.FS {
 			return fstest.MapFS{}
@@ -427,8 +479,8 @@ func TestGenerateScriptsPerDatabase(t *testing.T) {
 			t.Fatalf("got error %#v, want type %T", err, errs)
 		}
 
-		if len(errs) != len(commanders.MigrationScriptPhases) {
-			t.Errorf("got %d errors want %d", len(errs), len(commanders.MigrationScriptPhases))
+		if want := 2 * len(commanders.MigrationScriptPhases); len(errs) != want {
+			t.Errorf("got %d errors want %d", len(errs), want)
 		}
 
 		for _, err := range errs {
@@ -457,6 +509,39 @@ func TestGenerateScriptsPerPhase(t *testing.T) {
 
 	progressBar := mpb.New()
 	bar := progressBar.AddBar(int64(100))
+
+	t.Run("keeps client warnings out of generated SQL", func(t *testing.T) {
+		var logs strings.Builder
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&logs)
+
+		commanders.SetPsqlFileCommand(exectest.NewCommand(ScriptWithWarning))
+		defer commanders.ResetPsqlFileCommand()
+		commanders.SetBashCommand(exectest.NewCommand(ScriptWithWarning))
+		defer commanders.ResetBashCommand()
+
+		seeds := fstest.MapFS{
+			"initialize/example/query.sql": {},
+			"initialize/example/script.sh": {},
+		}
+		dir := t.TempDir()
+		err := commanders.GenerateScriptsPerPhase(phase, database, gphome, port, seedDir, seeds, dir, bar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"query", "script"} {
+			data, err := os.ReadFile(filepath.Join(dir, "current", "initialize", "example", "migration_postgres_"+name+".sql"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "\\c postgres\nSELECT 1;\n"; string(data) != want {
+				t.Errorf("%s generated %q, want %q", name, data, want)
+			}
+		}
+		if got := strings.Count(logs.String(), "WARNING: client diagnostic"); got != 2 {
+			t.Errorf("logged %d warnings, want 2", got)
+		}
+	})
 
 	t.Run("errors when failing to read seed directory", func(t *testing.T) {
 		err := commanders.GenerateScriptsPerPhase(phase, database, gphome, port, seedDir, fstest.MapFS{}, outputDir, bar)
@@ -797,6 +882,45 @@ func TestGenerateScriptsPerPhase(t *testing.T) {
 			t.Errorf("got error %#v want %#v", err, os.ErrPermission)
 		}
 	})
+}
+
+func TestRecreateGPHDFSExternalTables(t *testing.T) {
+	for _, version := range []string{"5-to-6", "6-to-7"} {
+		script := filepath.Join("..", "..", "data-migration-scripts", version+"-seed-scripts", "revert", "gphdfs_external_tables", "recreate_gphdfs_external_tables.sh")
+		for _, tc := range []struct {
+			name, query, dump, stdout, stderr string
+			status                            int
+		}{
+			{"no tables", "exit 0", "exit 99", "", "", 0},
+			{"query failure", "echo partial; echo 'connection failed' >&2; exit 2", "exit 99", "", "connection failed\n", 2},
+			{"dump failure", "echo t", "echo 'dump failed' >&2; exit 3", "", "dump failed\n", 3},
+			{
+				name:   "multiple tables",
+				query:  `printf '%s\n' t 'public."two words"'`,
+				dump:   `printf '<%s>' "$@"`,
+				stdout: `<-h><localhost><-p><5432><--schema-only><-t><t><-t><public."two words"><postgres>`,
+			},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				bin := filepath.Join(home, "bin")
+				testutils.MustCreateDir(t, bin)
+				for name, body := range map[string]string{"psql": tc.query, "pg_dump": tc.dump} {
+					stub := "#!/bin/bash\n" + `[[ " $* " == *" -h localhost "* ]] || exit 98` + "\n" + body + "\n"
+					if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.Command(script, home, "5432", "postgres")
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				output, err := cmd.Output()
+				if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.status || string(output) != tc.stdout || stderr.String() != tc.stderr {
+					t.Errorf("got %v, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q", err, output, stderr.String(), tc.status, tc.stdout, tc.stderr)
+				}
+			})
+		}
+	}
 }
 
 func TestGetDatabases(t *testing.T) {

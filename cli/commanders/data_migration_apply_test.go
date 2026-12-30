@@ -47,7 +47,7 @@ func TestApplyDataMigrationScripts(t *testing.T) {
 		}
 	})
 
-	t.Run("prints stats specific message for stats phase", func(t *testing.T) {
+	t.Run("prints stats instructions and logs both client output streams", func(t *testing.T) {
 		d := BufferStandardDescriptors(t)
 
 		resetStdin := testutils.SetStdin(t, "a\n")
@@ -63,7 +63,7 @@ func TestApplyDataMigrationScripts(t *testing.T) {
 		}
 		defer utils.ResetSystemFunctions()
 
-		commanders.SetPsqlFileCommand(exectest.NewCommand(SuccessScript))
+		commanders.SetPsqlFileCommand(exectest.NewCommand(ScriptWithWarning))
 		defer commanders.ResetPsqlFileCommand()
 
 		err := commanders.ApplyDataMigrationScripts(step.DevNullStream, false, "", 0, logDir, currentDirFS, currentScriptDir, idl.Step_stats)
@@ -75,6 +75,16 @@ func TestApplyDataMigrationScripts(t *testing.T) {
 		d.Close()
 		if len(stderr) != 0 {
 			t.Errorf("unexpected stderr %#v", string(stderr))
+		}
+
+		data, err := os.ReadFile(filepath.Join(logDir, "apply_stats.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"SELECT 1;", "WARNING: client diagnostic"} {
+			if got := strings.Count(string(data), line); got != len(scriptDirFS) {
+				t.Errorf("apply_stats.log contains %q %d times, want %d", line, got, len(scriptDirFS))
+			}
 		}
 
 		expected := "To receive an upgrade time estimate send the stats output"
