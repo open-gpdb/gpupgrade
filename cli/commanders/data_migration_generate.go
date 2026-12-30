@@ -101,7 +101,7 @@ func GenerateDataMigrationScripts(streams step.OutStreams, nonInteractive bool, 
 		go func(streams step.OutStreams, database DatabaseInfo, gphome string, port int, seedDir string, outputDir string, bar *mpb.Bar) {
 			defer wg.Done()
 
-			err = GenerateScriptsPerDatabase(streams, database, gphome, port, seedDir, outputDir, bar)
+			err := GenerateScriptsPerDatabase(streams, database, gphome, port, seedDir, outputDir, bar)
 			if err != nil {
 				errChan <- err
 				bar.Abort(false)
@@ -293,17 +293,13 @@ func GenerateScriptsPerDatabase(streams step.OutStreams, database DatabaseInfo, 
 		errs = errorlist.Append(errs, e)
 	}
 
-	if errs != nil {
-		return errs
-	}
-
 	output, err = executeSQLCommand(gphome, port, database.Datname, `DROP TABLE IF EXISTS __gpupgrade_tmp_generator.__temp_views_list; DROP SCHEMA IF EXISTS __gpupgrade_tmp_generator CASCADE;`)
 	if err != nil {
-		return err
+		return errorlist.Append(errs, err)
 	}
 
 	log.Println(string(output))
-	return nil
+	return errs
 }
 
 func isGlobalScript(script string, database string) bool {

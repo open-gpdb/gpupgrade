@@ -16,15 +16,9 @@ main() {
     local psql="$GPHOME"/bin/psql
     local pg_dump="$GPHOME"/bin/pg_dump
 
-    local tables=()
-
-    # Find all GPHDFS external tables.
-    #
-    # NOTE: psql's -c implies -X; we don't need to worry about .psqlrc
-    # influencing these queries. For 8.3 this is undocumented but still true.
-    while read -r table; do
-        tables+=(-t "$table")
-    done < <($psql -v ON_ERROR_STOP=1 -d "$DBNAME" -p "$PGPORT" -Atc "
+    # Check psql's exit status before treating an empty result as success.
+    local names
+    names=$("$psql" -X -v ON_ERROR_STOP=1 -h localhost -d "$DBNAME" -p "$PGPORT" -Atc "
         SELECT d.objid::regclass
         FROM pg_catalog.pg_depend d
                JOIN pg_catalog.pg_exttable x ON ( d.objid = x.reloid )
@@ -32,15 +26,15 @@ main() {
                JOIN pg_catalog.pg_class c ON ( c.oid = d.objid )
         WHERE d.refclassid = 'pg_extprotocol'::regclass
             AND p.ptcname = 'gphdfs';
-    ")
+    ") || return $?
 
-    if (( ! ${#tables[@]} )); then
-        # Don't pg_dump if there are no interesting tables; we'll get useless
-        # SQL files.
-        return
-    fi
+    [[ -n $names ]] || return 0
+    local table tables=()
+    while IFS= read -r table; do
+        tables+=(-t "$table")
+    done <<< "$names"
 
-    $pg_dump -p "$PGPORT" --schema-only "${tables[@]}" "$DBNAME"
+    "$pg_dump" -h localhost -p "$PGPORT" --schema-only "${tables[@]}" "$DBNAME"
 }
 
 main
